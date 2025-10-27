@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Query Compass: AI Search Co-Pilot (Hybrid)",
+  "version": "4.0",
+  "description": "Suggests next search queries, summarizes results, and explains research paths using on-device or cloud AI.",
+
+  "permissions": [
+    "ai",
+    "scripting"
+  ],
+
+  "host_permissions": [
+    "*://*.google.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "<all_urls>"
+  ],
+
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  
+  "content_scripts": [
+    {
+      "matches": ["*://*.google.com/search*"],
+      "js": ["content.js"],
+      "css": ["style.css"]
+    }
+  ],
+  
+  "icons": {
+    "128": "icon128.png"
+  }
+}
