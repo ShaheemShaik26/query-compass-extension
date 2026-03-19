@@ -1,6 +1,7 @@
 // --- Globals ---
 let originalQuery = '';
 let currentSuggestions = {};
+import xbrowser from './lib/xbrowser.js';
 
 // --- Helper Function to convert simple markdown to HTML ---
 function markdownToHtml(text) {
@@ -19,20 +20,62 @@ function runQueryCompass() {
         originalQuery = newQuery;
         document.getElementById('query-compass-box')?.remove();
         
-        chrome.runtime.sendMessage({ type: 'getAISuggestions', query: originalQuery }, (response) => {
-            if (response?.status === 'success' && response.data) {
-                currentSuggestions = response.data;
-                injectUI(currentSuggestions);
-            } else {
-                console.error("Query Compass Error:", response?.message || "No data received.");
-                injectErrorUI(response?.message);
+        // Check local provider availability (wasm runtime or self-host) for better UX
+        xbrowser.sendRuntimeMessage({ type: 'checkProviderStatus' }, (statusResp) => {
+            const hasProviders = statusResp?.status === 'success' && (statusResp.data?.selfHostAvailable || statusResp.data?.wasmAvailable);
+            if (!hasProviders) {
+                // No local/high-quality provider available — show setup guidance but still attempt suggestions
+                injectSetupUI();
             }
+            xbrowser.sendRuntimeMessage({ type: 'getAISuggestions', query: originalQuery }, (response) => {
+                if (response?.status === 'success' && response.data) {
+                    currentSuggestions = response.data;
+                    injectUI(currentSuggestions);
+                } else {
+                    console.error("Query Compass Error:", response?.message || "No data received.");
+                    injectErrorUI(response?.message);
+                }
+            });
         });
     }
 }
 
+function injectSetupUI() {
+    document.getElementById('query-compass-box')?.remove();
+    const container = document.createElement('div');
+    container.id = 'query-compass-box';
+    container.setAttribute('role', 'region');
+    container.setAttribute('aria-label', 'Query Compass Setup');
+    container.innerHTML = `
+        <div class="qc-header"><h3>Query Compass</h3><div style="display:flex;gap:8px;align-items:center"><button id="qc-settings-btn" class="qc-button-secondary" title="Settings">⚙</button><button id="qc-close-btn" class="qc-button-secondary" title="Close">✕</button></div></div>
+        <div class="qc-content-area">
+            <p>To get high-quality LLM suggestions you can either run a local model server or add a small in-extension runtime.</p>
+            <ul>
+                <li>Run a local server (recommended): see <a href="#" id="qc-readme-link">Quick Start</a></li>
+                <li>Or enable the demo runtime in the extension (for quick demo)</li>
+            </ul>
+            <p style="font-size:90%">The extension will still show heuristic suggestions if no local model is available.</p>
+            <div style="margin-top:8px"><button id="qc-setup-download" class="qc-button-primary">Open Quick Start</button> <button id="qc-setup-demo" class="qc-button-secondary">Enable Demo Runtime</button></div>
+        </div>
+    `;
+    document.body.appendChild(container);
+
+    const readmeLink = document.getElementById('qc-readme-link');
+    const setupBtn = document.getElementById('qc-setup-download');
+    const demoBtn = document.getElementById('qc-setup-demo');
+    const closeBtn = document.getElementById('qc-close-btn');
+
+    if (readmeLink) readmeLink.onclick = (e) => { e.preventDefault(); try { window.open((chrome && chrome.runtime && chrome.runtime.getURL) ? chrome.runtime.getURL('README.md') : 'README.md', '_blank'); } catch (err) { window.open('README.md', '_blank'); } };
+    if (setupBtn) setupBtn.onclick = () => { try { window.open((chrome && chrome.runtime && chrome.runtime.getURL) ? chrome.runtime.getURL('README.md') : 'README.md', '_blank'); } catch (e) { window.open('README.md', '_blank'); } };
+    if (demoBtn) demoBtn.onclick = async () => {
+        // Toggle the demo runtime by setting a storage flag so the service worker/adapter may prefer the demo runtime
+        try { await xbrowser.setStorage({ qc_demo_runtime: true }); alert('Demo runtime enabled for this browser session. Reload the page to use it.'); } catch (e) { alert('Could not enable demo runtime.'); }
+    };
+    if (closeBtn) closeBtn.onclick = () => container.remove();
+}
+
 // --- Listener for messages from the service worker ---
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+xbrowser.onRuntimeMessage((message, sender, sendResponse) => {
     if (message.type === 'newSearchPage') {
         runQueryCompass();
     }
@@ -45,8 +88,10 @@ runQueryCompass();
 function injectUI(suggestions) {
   document.getElementById('query-compass-box')?.remove();
   document.getElementById('summary-modal')?.remove();
+    document.getElementById('qc-settings-modal')?.remove();
   createMainBox(suggestions);
   createSummaryModal();
+    createSettingsModal();
   addSummarizeButtons();
 }
 
@@ -66,11 +111,13 @@ function injectErrorUI(message) {
 function createMainBox(suggestions) {
     const container = document.createElement('div');
     container.id = 'query-compass-box';
+    container.setAttribute('role', 'region');
+    container.setAttribute('aria-label', 'Query Compass');
     
     // 1. HEADER
     const header = document.createElement('div');
     header.className = 'qc-header';
-    header.innerHTML = `<h3>Query Compass</h3>`;
+    header.innerHTML = `<h3>Query Compass</h3><div style="display:flex;gap:8px;align-items:center"><button id="qc-settings-btn" class="qc-button-secondary" title="Settings">⚙</button><button id="qc-close-btn" class="qc-button-secondary" title="Close">✕</button></div>`;
     container.appendChild(header);
 
     // 2. SCROLLABLE CONTENT AREA
@@ -80,6 +127,8 @@ function createMainBox(suggestions) {
     // Create the suggestions view
     const suggestionsDiv = document.createElement('div');
     suggestionsDiv.id = 'qc-suggestions-view';
+    suggestionsDiv.setAttribute('role', 'list');
+    suggestionsDiv.tabIndex = 0; // make focusable for keyboard nav
     for (const category in suggestions) {
       const categoryTitle = document.createElement('div');
       categoryTitle.className = 'qc-category-title';
@@ -87,11 +136,12 @@ function createMainBox(suggestions) {
       suggestionsDiv.appendChild(categoryTitle);
       const list = document.createElement('ul');
       if (Array.isArray(suggestions[category])) {
-        suggestions[category].forEach(item => {
+                suggestions[category].forEach(item => {
           const text = (typeof item === 'object' && item.query) ? item.query : item;
           if (typeof text === 'string') {
             const listItem = document.createElement('li');
-            listItem.innerHTML = `<a href="https://www.google.com/search?q=${encodeURIComponent(text)}">${text}</a>`;
+                        listItem.setAttribute('role', 'listitem');
+                        listItem.innerHTML = `<a href="https://www.google.com/search?q=${encodeURIComponent(text)}" tabindex="0" target="_blank" rel="noopener">${text}</a>`;
             list.appendChild(listItem);
           }
         });
@@ -116,12 +166,14 @@ function createMainBox(suggestions) {
     explainButton.id = 'qc-explain-btn';
     explainButton.className = 'qc-button-primary';
     explainButton.textContent = 'Explain this path';
+    explainButton.setAttribute('aria-label', 'Explain why these suggestions help');
 
     const backButton = document.createElement('button');
     backButton.id = 'qc-back-btn';
     backButton.className = 'qc-button-secondary';
     backButton.textContent = '← Back';
     backButton.style.display = 'none'; // Hide it initially
+    backButton.setAttribute('aria-label', 'Back to suggestions');
     
     footer.appendChild(backButton);
     footer.appendChild(explainButton);
@@ -136,7 +188,46 @@ function createMainBox(suggestions) {
         explainButton.style.display = 'block';
     };
 
-    document.body.appendChild(container);
+    // Settings button aria + focus
+    const settingsBtn = document.getElementById('qc-settings-btn');
+    if (settingsBtn) settingsBtn.setAttribute('aria-label', 'Open Query Compass settings');
+
+        // On mobile (narrow screens) insert under the search form if possible so suggestions appear at start
+        const isMobile = window.innerWidth <= 480;
+        if (isMobile) {
+            // Try common selectors for the Google search input/form container
+            const searchForm = document.querySelector('form[action="/search"]') || document.getElementById('searchform') || document.querySelector('div[role="search"]') || document.querySelector('#search');
+            if (searchForm && searchForm.parentNode) {
+                // Insert after the search form so it appears near the top of results
+                if (searchForm.nextSibling) searchForm.parentNode.insertBefore(container, searchForm.nextSibling);
+                else searchForm.parentNode.appendChild(container);
+            } else {
+                // Fallback: prepend to body
+                document.body.insertBefore(container, document.body.firstChild);
+            }
+        } else {
+            // Desktop: fixed small box top-right
+            document.body.appendChild(container);
+        }
+
+        // Keyboard navigation for suggestions: arrow keys move focus between links
+        suggestionsDiv.addEventListener('keydown', (e) => {
+            const links = Array.from(suggestionsDiv.querySelectorAll('a'));
+            if (!links.length) return;
+            const active = document.activeElement;
+            const idx = links.indexOf(active);
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                const next = links[Math.min(links.length - 1, Math.max(0, idx + 1))];
+                next.focus();
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prev = links[Math.max(0, idx - 1)];
+                prev.focus();
+            } else if (e.key === 'Enter' && active && active.tagName === 'A') {
+                // let link activate normally
+            }
+        });
 }
 
 function createSummaryModal() {
@@ -171,6 +262,31 @@ function addSummarizeButtons() {
             el.insertAdjacentElement('afterend', button);
         }
     });
+
+        // Close button behavior (persist hide)
+        const closeBtn = document.getElementById('qc-close-btn');
+        if (closeBtn) {
+            closeBtn.onclick = async () => {
+                container.remove();
+                try { await xbrowser.setStorage({ qc_hidden: true }); } catch (e) {}
+            };
+        }
+
+        // Respect persisted hidden state
+        (async () => {
+            try {
+                const items = await xbrowser.getStorage(['qc_hidden']);
+                if (items && items.qc_hidden) container.remove();
+            } catch (e) { /* ignore */ }
+        })();
+
+        // Escape key closes the box when focused inside
+        container.addEventListener('keydown', async (e) => {
+            if (e.key === 'Escape') {
+                container.remove();
+                try { await xbrowser.setStorage({ qc_hidden: true }); } catch (err) {}
+            }
+        });
 }
 
 // --- Event Handlers ---
@@ -184,7 +300,7 @@ function handleSummarizeClick(url) {
     modal.style.display = 'block';
     summaryText.innerHTML = '<em>Fetching and summarizing content...</em>';
 
-    chrome.runtime.sendMessage({ type: 'getSummary', url: url }, (response) => {
+    xbrowser.sendRuntimeMessage({ type: 'getSummary', url: url }, (response) => {
         if (response?.status === 'success') {
             summaryText.innerHTML = markdownToHtml(response.data);
         } else {
@@ -204,7 +320,7 @@ function handleExplainClick() {
     explainButton.textContent = 'Generating...';
     explainButton.disabled = true;
 
-    chrome.runtime.sendMessage({ type: 'getExplanation', originalQuery, suggestions: allSuggestions }, (response) => {
+    xbrowser.sendRuntimeMessage({ type: 'getExplanation', originalQuery, suggestions: allSuggestions }, (response) => {
         if (response?.status === 'success') {
             explanationDiv.innerHTML = `<p class="qc-explanation">${markdownToHtml(response.data)}</p>`;
         } else {
@@ -221,4 +337,73 @@ function handleExplainClick() {
         explainButton.textContent = 'Explain this path';
         explainButton.disabled = false;
     });
+}
+
+function createSettingsModal() {
+    const modal = document.createElement('div');
+    modal.id = 'qc-settings-modal';
+    modal.innerHTML = `
+        <div class="modal-content">
+            <span class="close-settings">&times;</span>
+            <h3>Settings</h3>
+            <label>Provider:</label>
+            <select id="qc-provider-select">
+                <option value="auto">Auto (local → cloud → heuristic)</option>
+                <option value="local">On-Device (local)</option>
+                <option value="gemini">Cloud Gemini</option>
+                <option value="heuristic">Heuristic + Autocomplete</option>
+            </select>
+            <div style="margin-top:10px">
+                <label><input type="checkbox" id="qc-telemetry-checkbox"> Enable anonymous telemetry (opt-in)</label>
+            </div>
+            <div style="margin-top:10px">
+                <button id="qc-save-settings" class="qc-button-primary">Save</button>
+                <button id="qc-cancel-settings" class="qc-button-secondary">Cancel</button>
+                <button id="qc-privacy-btn" class="qc-button-secondary" style="margin-left:8px">Privacy</button>
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+
+    const openBtn = document.getElementById('qc-settings-btn');
+    const closeBtn = modal.querySelector('.close-settings');
+    const saveBtn = modal.querySelector('#qc-save-settings');
+    const cancelBtn = modal.querySelector('#qc-cancel-settings');
+
+    function openModal() {
+        // Load stored prefs (cross-browser)
+        (async () => {
+            try {
+                const items = await xbrowser.getStorage(['qc_provider', 'qc_telemetry']);
+                const provider = (items && items.qc_provider) ? items.qc_provider : 'auto';
+                const telemetry = !!(items && items.qc_telemetry);
+                modal.querySelector('#qc-provider-select').value = provider;
+                modal.querySelector('#qc-telemetry-checkbox').checked = telemetry;
+            } catch (e) {
+                modal.querySelector('#qc-provider-select').value = 'auto';
+                modal.querySelector('#qc-telemetry-checkbox').checked = false;
+            }
+            modal.style.display = 'block';
+        })();
+    }
+
+    if (openBtn) openBtn.onclick = openModal;
+    closeBtn.onclick = () => modal.style.display = 'none';
+    cancelBtn.onclick = () => modal.style.display = 'none';
+
+    const privacyBtn = modal.querySelector('#qc-privacy-btn');
+    if (privacyBtn) privacyBtn.onclick = () => {
+        try { const url = (chrome && chrome.runtime && chrome.runtime.getURL) ? chrome.runtime.getURL('privacy.html') : 'privacy.html'; window.open(url, '_blank'); } catch (e) { window.open('privacy.html', '_blank'); }
+    };
+
+    saveBtn.onclick = () => {
+        const provider = modal.querySelector('#qc-provider-select').value;
+        const telemetry = !!modal.querySelector('#qc-telemetry-checkbox').checked;
+        (async () => {
+            try {
+                await xbrowser.setStorage({ qc_provider: provider, qc_telemetry: telemetry });
+            } catch (e) { /* ignore */ }
+            modal.style.display = 'none';
+        })();
+    };
+    window.onclick = (event) => { if (event.target == modal) modal.style.display = 'none'; };
 }

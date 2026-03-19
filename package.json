@@ -1,0 +1,14 @@
+{
+  "name": "query-compass-extension",
+  "version": "0.1.0",
+  "description": "Query Compass - intelligent next-search suggestions for browsers",
+  "type": "module",
+  "scripts": {
+    "test": "jest",
+    "test:integration": "node tests/integration/run-integration.js"
+  },
+  "devDependencies": {
+    "jest": "^29.0.0",
+    "playwright": "^1.40.0"
+  }
+}

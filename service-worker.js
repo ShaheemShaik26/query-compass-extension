@@ -1,38 +1,8 @@
-// Import the API key from our secret config file
-import { GEMINI_API_KEY } from './config.js';
+// Use provider adapter for suggestion backends and cross-browser helpers
+import { getSuggestions } from './adapters/provider-adapter.js';
+import xbrowser from './lib/xbrowser.js';
 
-// --- Reusable Cloud AI Fallback Function ---
-async function callCloudGemini(prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-  
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        safetySettings: [
-            { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-            { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
-        ]
-      }),
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.json();
-      throw new Error(`API Error: ${response.status} - ${errorBody.error.message}`);
-    }
-
-    const data = await response.json();
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-  } catch (error) {
-    console.error("Cloud Gemini API call failed:", error);
-    throw new Error("Could not connect to the cloud AI service.");
-  }
-}
+// Heuristic/autocomplete logic moved to adapters/provider-adapter.js
 
 // SIMPLIFIED HELPER: Use DOMParser directly in the service worker
 function getCleanTextFromHTML(html) {
@@ -41,35 +11,47 @@ function getCleanTextFromHTML(html) {
   return article.innerText;
 }
 
-// ROBUST FUNCTION: Extracts a JSON object from a string
-function extractJson(str) {
-  const match = str.match(/\{[\s\S]*\}/);
-  if (match) {
-    return JSON.parse(match[0]);
-  }
-  throw new Error("No valid JSON object found in the AI response.");
-}
+// NOTE: JSON extraction is handled by adapter when using LLM backends
 
 // --- Main Message Listener with Hybrid Logic ---
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Quick status check for first-run UX: returns availability of wasm/self-host backends
+  if (message.type === 'checkProviderStatus') {
+    (async () => {
+      try {
+        const { isSelfHostAvailable, isWasmRuntimeAvailable } = await import('./adapters/provider-adapter.js');
+        const selfHost = await isSelfHostAvailable();
+        const wasm = await isWasmRuntimeAvailable();
+        sendResponse({ status: 'success', data: { selfHostAvailable: !!selfHost, wasmAvailable: !!wasm } });
+      } catch (e) {
+        sendResponse({ status: 'error', message: e.message });
+      }
+    })();
+    return true;
+  }
   // Route 1: Get Search Suggestions (Hybrid)
   if (message.type === 'getAISuggestions') {
     (async () => {
       try {
-        let resultText;
-        const prompt = `You are a helpful research assistant. A user has just searched for: "${message.query}". Based on this query, generate 3-5 potential next search queries. Categorize them into "Deepen the Topic", "Broaden the Topic", and "Practical Application". Provide the output as a clean JSON object ONLY. Do not add any other text or markdown. Example format: { "Deepen the Topic": ["query 1", "query 2"], "Broaden the Topic": ["query 3"] }`;
-
-        if ('LanguageModel' in self && await LanguageModel.availability() === 'available') {
-          console.log("Using On-Device AI for suggestions...");
-          const session = await LanguageModel.create();
-          resultText = await session.prompt(prompt);
-          session.destroy();
-        } else {
-          console.log("On-Device AI unavailable. Falling back to Cloud AI for suggestions...");
-          resultText = await callCloudGemini(prompt);
-        }
-        const jsonData = extractJson(resultText);
-        sendResponse({ status: 'success', data: jsonData });
+        // Read stored provider preference (default: 'auto') using cross-browser helper
+        const prefs = await xbrowser.getStorage(['qc_provider']);
+        const provider = (prefs && prefs.qc_provider) ? prefs.qc_provider : 'auto';
+        const result = await getSuggestions(message.query, { provider });
+        sendResponse({ status: 'success', data: result });
+        // async telemetry: if user opted-in, record an anonymous event (non-blocking)
+        try {
+          const items = await xbrowser.getStorage(['qc_telemetry']);
+          const telemetry = !!(items && items.qc_telemetry);
+          if (telemetry) {
+            try {
+              fetch('https://example.com/qc-telemetry', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ event: 'suggestion_shown', qlen: (message.query || '').length, provider: provider })
+              }).catch(() => {/* ignore */});
+            } catch (e) { /* ignore */ }
+          }
+        } catch (e) { /* ignore telemetry errors */ }
       } catch (e) {
         sendResponse({ status: 'error', message: e.message });
       }
@@ -89,13 +71,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
            sendResponse({ status: 'error', message: 'Page content is too short.' });
            return;
         }
-        let summary;
-        const prompt = `Provide a short, key-points summary of the following text, formatted with '*' for bullet points:\n\n${cleanText}`;
-        if ('Summarizer' in self && await Summarizer.availability() === 'available') {
-          summary = (await (await Summarizer.create({ type: 'key-points', length: 'short' })).summarize(cleanText)).destroy();
-        } else {
-          summary = await callCloudGemini(prompt);
-        }
+        const prompt = `Summary of the following text:\n\n${cleanText}`;
+        // Use provider adapter's generateText to leverage on-device/wasm/self-host backends
+        const prefs = await xbrowser.getStorage(['qc_provider']);
+        const provider = (prefs && prefs.qc_provider) ? prefs.qc_provider : 'auto';
+        const { generateText } = await import('./adapters/provider-adapter.js');
+        const summary = await generateText(prompt, { provider });
         sendResponse({ status: 'success', data: summary });
       } catch (e) {
         sendResponse({ status: 'error', message: e.message });
@@ -108,15 +89,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   else if (message.type === 'getExplanation') {
     (async () => {
       try {
-        let explanation;
-        // NEW IMPROVED PROMPT for better readability
         const prompt = `A user searched for "${message.originalQuery}". Explain in a short, helpful paragraph why exploring topics like "${message.suggestions.join(', ')}" is a logical and effective next step for their research. Use markdown for emphasis (*italic*) and (**bold**). Use line breaks (\n) to create short, readable paragraphs.`;
-
-        if ('Writer' in self && await Writer.availability() === 'available') {
-          explanation = (await (await Writer.create({ tone: 'neutral', length: 'short' })).write(prompt)).destroy();
-        } else {
-          explanation = await callCloudGemini(prompt);
-        }
+        const prefs = await xbrowser.getStorage(['qc_provider']);
+        const provider = (prefs && prefs.qc_provider) ? prefs.qc_provider : 'auto';
+        const { generateText } = await import('./adapters/provider-adapter.js');
+        const explanation = await generateText(prompt, { provider });
         sendResponse({ status: 'success', data: explanation });
       } catch (e) {
         sendResponse({ status: 'error', message: e.message });
@@ -130,7 +107,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // Check if the URL has changed and it's a Google search results page
     if (changeInfo.url && changeInfo.url.includes("google.com/search")) {
-        // Send a message to the content script in that tab to re-run its logic
-        chrome.tabs.sendMessage(tabId, { type: 'newSearchPage' });
+      // Send a message to the content script in that tab to re-run its logic
+      xbrowser.sendMessageToTab(tabId, { type: 'newSearchPage' });
     }
 });

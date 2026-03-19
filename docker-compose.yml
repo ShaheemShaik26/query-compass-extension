@@ -1,0 +1,19 @@
+version: '3.8'
+services:
+  text-generation-webui:
+    image: oobabooga/text-generation-webui:latest
+    container_name: query-compass-webui
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./models:/workspace/models
+    environment:
+      # Set the model name or directory to use via MODEL_NAME env (defaults to first model in ./models)
+      - MODEL_NAME=${MODEL_NAME}
+      - COMMANDLINE_ARGS=--model ${MODEL_NAME} --api
+
+# Notes:
+# - This Compose file mounts ./models into the container. Place your GGML model
+#   files in the repository's ./models directory (or adjust the volume).
+# - The container exposes an HTTP API at port 5000 by default when run with --api.
