@@ -1,1 +1,13 @@
+node_modules/
+dist/
+build/
+.env
+.DS_Store
+/.vscode/
+models/
+*.log
+coverage/
+/*.pem
+/.idea/
+tmp/
 config.js
