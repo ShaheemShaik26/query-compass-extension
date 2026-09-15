@@ -49,8 +49,17 @@ export async function loadWasmRuntime() {
 
 export async function loadModel() {
   if (_modelLoaded) return true;
-  if (!MODEL_PATH) throw new Error('No MODEL_PATH configured');
   const runtime = await loadWasmRuntime();
+  if (!MODEL_PATH) {
+    let demoEnabled = false;
+    try {
+      const items = await (await import('../lib/xbrowser.js')).default.getStorage(['qc_demo_runtime']);
+      demoEnabled = !!(items && items.qc_demo_runtime);
+    } catch (e) { /* ignore storage errors */ }
+    if (!demoEnabled) throw new Error('No MODEL_PATH configured');
+    _modelLoaded = true;
+    return true;
+  }
   const modelUrl = (self.chrome && chrome.runtime && chrome.runtime.getURL) ? chrome.runtime.getURL(MODEL_PATH.replace(/^\/+/, '')) : MODEL_PATH;
   try {
     await runtime.loadModel(modelUrl);

@@ -1,14 +1,29 @@
 // Use provider adapter for suggestion backends and cross-browser helpers
 import { getSuggestions } from './adapters/provider-adapter.js';
 import xbrowser from './lib/xbrowser.js';
+import { getCleanTextFromHTML } from './lib/text-utils.js';
 
 // Heuristic/autocomplete logic moved to adapters/provider-adapter.js
 
-// SIMPLIFIED HELPER: Use DOMParser directly in the service worker
-function getCleanTextFromHTML(html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const article = doc.querySelector('article') || doc.querySelector('main') || doc.body;
-  return article.innerText;
+async function parseHTML(html) {
+  if (!chrome.offscreen || !chrome.offscreen.createDocument) return getCleanTextFromHTML(html);
+  try {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['DOM_PARSER'],
+      justification: 'Parse fetched page content before summarization.'
+    });
+  } catch (e) {
+    if (!String(e.message || e).toLowerCase().includes('already exists')) throw e;
+  }
+
+  try {
+    const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'parseHTML', html });
+    if (response?.status === 'success') return response.text;
+    throw new Error(response?.message || 'Offscreen parsing failed.');
+  } finally {
+    try { await chrome.offscreen.closeDocument(); } catch (e) { /* ignore cleanup errors */ }
+  }
 }
 
 // NOTE: JSON extraction is handled by adapter when using LLM backends
@@ -65,7 +80,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const response = await fetch(message.url);
         const html = await response.text();
-        const cleanText = getCleanTextFromHTML(html);
+        const cleanText = await parseHTML(html);
 
         if (cleanText.length < 100) {
            sendResponse({ status: 'error', message: 'Page content is too short.' });

@@ -2,6 +2,7 @@
 let originalQuery = '';
 let currentSuggestions = {};
 import xbrowser from './lib/xbrowser.js';
+import { getCleanTextFromHTML } from './lib/text-utils.js';
 
 // --- Helper Function to convert simple markdown to HTML ---
 function markdownToHtml(text) {
@@ -88,11 +89,11 @@ runQueryCompass();
 function injectUI(suggestions) {
   document.getElementById('query-compass-box')?.remove();
   document.getElementById('summary-modal')?.remove();
-    document.getElementById('qc-settings-modal')?.remove();
-  createMainBox(suggestions);
+  document.getElementById('qc-settings-modal')?.remove();
+  const mainBox = createMainBox(suggestions);
   createSummaryModal();
-    createSettingsModal();
-  addSummarizeButtons();
+  createSettingsModal();
+  addSummarizeButtons(mainBox);
 }
 
 function injectErrorUI(message) {
@@ -113,11 +114,22 @@ function createMainBox(suggestions) {
     container.id = 'query-compass-box';
     container.setAttribute('role', 'region');
     container.setAttribute('aria-label', 'Query Compass');
-    
+
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'qc-close-btn';
+    closeBtn.className = 'qc-button-secondary';
+    closeBtn.title = 'Close';
+    closeBtn.textContent = '✕';
+    closeBtn.onclick = async () => {
+        container.remove();
+        try { await xbrowser.setStorage({ qc_hidden: true }); } catch (e) {}
+    };
+
     // 1. HEADER
     const header = document.createElement('div');
     header.className = 'qc-header';
-    header.innerHTML = `<h3>Query Compass</h3><div style="display:flex;gap:8px;align-items:center"><button id="qc-settings-btn" class="qc-button-secondary" title="Settings">⚙</button><button id="qc-close-btn" class="qc-button-secondary" title="Close">✕</button></div>`;
+    header.innerHTML = `<h3>Query Compass</h3><div style="display:flex;gap:8px;align-items:center"><button id="qc-settings-btn" class="qc-button-secondary" title="Settings">⚙</button></div>`;
+    header.querySelector('#qc-settings-btn').insertAdjacentElement('afterend', closeBtn);
     container.appendChild(header);
 
     // 2. SCROLLABLE CONTENT AREA
@@ -228,6 +240,8 @@ function createMainBox(suggestions) {
                 // let link activate normally
             }
         });
+
+        return container;
 }
 
 function createSummaryModal() {
@@ -247,8 +261,7 @@ function createSummaryModal() {
     window.onclick = (event) => { if (event.target == modal) modal.style.display = 'none'; };
 }
 
-function addSummarizeButtons() {
-    // ... (This function remains the same as before)
+function addSummarizeButtons(container) {
     document.querySelectorAll('div.g a h3').forEach(el => {
         const link = el.parentElement;
         if (link && link.href && !link.querySelector('.summarize-btn')) {
@@ -263,46 +276,39 @@ function addSummarizeButtons() {
         }
     });
 
-        // Close button behavior (persist hide)
-        const closeBtn = document.getElementById('qc-close-btn');
-        if (closeBtn) {
-            closeBtn.onclick = async () => {
-                container.remove();
-                try { await xbrowser.setStorage({ qc_hidden: true }); } catch (e) {}
-            };
+    if (!container) return;
+
+    // Respect persisted hidden state
+    (async () => {
+        try {
+            const items = await xbrowser.getStorage(['qc_hidden']);
+            if (items && items.qc_hidden) container.remove();
+        } catch (e) { /* ignore */ }
+    })();
+
+    // Escape key closes the box when focused inside
+    container.addEventListener('keydown', async (e) => {
+        if (e.key === 'Escape') {
+            container.remove();
+            try { await xbrowser.setStorage({ qc_hidden: true }); } catch (err) {}
         }
-
-        // Respect persisted hidden state
-        (async () => {
-            try {
-                const items = await xbrowser.getStorage(['qc_hidden']);
-                if (items && items.qc_hidden) container.remove();
-            } catch (e) { /* ignore */ }
-        })();
-
-        // Escape key closes the box when focused inside
-        container.addEventListener('keydown', async (e) => {
-            if (e.key === 'Escape') {
-                container.remove();
-                try { await xbrowser.setStorage({ qc_hidden: true }); } catch (err) {}
-            }
-        });
+    });
 }
 
 // --- Event Handlers ---
 function handleSummarizeClick(url) {
-    // ... (This function remains the same as before)
     const modal = document.getElementById('summary-modal');
     const summaryText = document.getElementById('summary-text');
     const summarySource = modal.querySelector('.summary-source');
-    
+
     summarySource.textContent = `Source: ${url.substring(0, 70)}...`;
     modal.style.display = 'block';
     summaryText.innerHTML = '<em>Fetching and summarizing content...</em>';
 
     xbrowser.sendRuntimeMessage({ type: 'getSummary', url: url }, (response) => {
         if (response?.status === 'success') {
-            summaryText.innerHTML = markdownToHtml(response.data);
+            const text = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
+            summaryText.innerHTML = markdownToHtml(text);
         } else {
             summaryText.textContent = `Error: ${response?.message || 'Could not generate summary.'}`;
         }
@@ -348,9 +354,9 @@ function createSettingsModal() {
             <h3>Settings</h3>
             <label>Provider:</label>
             <select id="qc-provider-select">
-                <option value="auto">Auto (local → cloud → heuristic)</option>
+                <option value="auto">Auto (on-device → self-host → heuristic)</option>
                 <option value="local">On-Device (local)</option>
-                <option value="gemini">Cloud Gemini</option>
+                <option value="selfhost">Self-hosted local server</option>
                 <option value="heuristic">Heuristic + Autocomplete</option>
             </select>
             <div style="margin-top:10px">

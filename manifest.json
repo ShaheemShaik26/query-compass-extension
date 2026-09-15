@@ -7,7 +7,8 @@
   "permissions": [
     "ai",
     "scripting",
-    "storage"
+    "storage",
+    "offscreen"
   ],
 
   "host_permissions": [

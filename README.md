@@ -39,28 +39,50 @@ Quick developer setup
 npm install
 ```
 
-2. Run unit tests:
+2. Run the unit tests:
 
 ```bash
 npm test
 ```
 
-Run a local high-quality model (recommended)
-------------------------------------------
-1. Download a GGML / quantized model binary you are licensed to use into `./models`.
+3. Run the browser smoke test to open a Google search page with the extension loaded:
 
-```powershell
-.\scripts\download_model.ps1 -ModelUrl "https://example.com/path/to/ggml-model.bin"
+```bash
+npm run test:integration
 ```
 
-2. Start the local inference server via Docker Compose (example uses `oobabooga/text-generation-webui`):
+Local model setup (recommended)
+--------------------------------
+The extension is designed to work with a local model server. The repo includes a Python FastAPI server in `local_server/` that serves a Hugging Face model locally.
+
+1. Create and activate a virtual environment:
 
 ```powershell
-$env:MODEL_NAME = 'ggml-model.bin'
-.\scripts\start_local_docker.ps1
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
-3. Set `SELFHOST_API_URL` in `config.js` to `http://127.0.0.1:5000` (or the exact API path) and reload the unpacked extension in your browser.
+2. Install the server dependencies:
+
+```powershell
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install --prefer-binary -r local_server/requirements.txt
+```
+
+3. Start the local server:
+
+```powershell
+cd local_server
+python app.py
+```
+
+4. Keep `config.js` pointing to the local endpoint:
+
+```js
+export const SELFHOST_API_URL = 'http://localhost:8000/generate';
+```
+
+5. Reload the unpacked extension in the browser and search on Google.
 
 In-extension demo runtime (immediate demo)
 -----------------------------------------
